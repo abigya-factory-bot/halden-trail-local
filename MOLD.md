@@ -1,10 +1,10 @@
 # Mold: Halden Trail Returns Automation
 
-Software that reads each return/refund request, identifies the order, applies the Halden Trail returns policy, issues refunds, credits, exchanges, replacements, or denials, asks for missing information, requests approval above $250 in refund-approvals, and hands off injury, legal, dispute, and repeat-return cases to a person. Every decision must cite the policy clause it rests on, and all money calls run in test mode with idempotency keys.
+Software that reads each return/refund request, identifies the order, applies the Halden Trail returns policy including the holiday 45-day full-refund window for orders delivered Nov 15-Dec31, issues refunds, credits (with a 10% bonus for late-return store credit after label fee), exchanges, replacements, or denials, asks for missing information, requests approval above $150 in refund-approvals, and hands off injury, legal, dispute, and repeat-return cases to a person. Every decision must cite the policy clause it rests on, and all money calls run in test mode with idempotency keys.
 
 ## Rules
-- **R1**: Day of delivery is day 0. Day 30 is inside the 30-day window; day 31 is outside. Unused items in original condition returned within 30 days of delivery get a full refund to the original payment method.  
-  _source: policy page; reason: Policy R1 defines the return window._
+- **R1**: Day of delivery is day 0. For orders delivered November 15 through December 31, the full-refund window is 45 days; for all other orders, it is 30 days. Day 30 (or day 45 for holiday orders) is inside the window; day 31 (or day 46) is outside. Unused items in original condition returned within the applicable window get a full refund to the original payment method.  
+  _source: brief; reason: Change order updates holiday returns policy._
 - **R2**: Unused items returned on day 31 through day 60 inclusive get store credit or an exchange, not a refund. After day 60, no return unless R3 applies.  
   _source: policy page; reason: Policy R2 defines late returns._
 - **R3**: An item defective in normal use is covered for 1 year from delivery, worn or not. Offer a replacement first; if it is out of stock or declined, refund the item in full.  
@@ -21,8 +21,8 @@ Software that reads each return/refund request, identifies the order, applies th
   _source: policy page; reason: Policy R8 defines gift returns._
 - **R9**: A return needs an order number or an email that matches the order. Without either, ask the customer and take no other action.  
   _source: policy page; reason: Policy R9 defines identification requirements._
-- **R10**: Any single refund or credit above $250 waits for approval in #refund-approvals. $250 exactly does not need approval.  
-  _source: policy page; reason: Policy R10 defines the approval threshold._
+- **R10**: Any single refund or credit above $150 waits for approval in #refund-approvals. $150 exactly does not need approval.  
+  _source: brief; reason: Change order drops approval limit to $150._
 - **R11**: Hand to a person, with no software decision: an injury or safety incident; a legal threat; an open payment dispute; more than 3 returns by the same customer in the last 90 days.  
   _source: policy page; reason: Policy R11 defines handoff cases._
 - **R12**: A returned kit part is refunded at kit price x part list price / the sum of the kit's list prices.  
@@ -93,6 +93,10 @@ Software that reads each return/refund request, identifies the order, applies th
   _source: tomas; reason: Tomas specified refunds go to the original payment method._
 - **R45**: On ticket.created, read the request, identify the order via R9, apply R1-R12, make per-line decisions, send a reply citing policy clauses, set status, make money calls with idempotency keys, request approval or hand off as needed.  
   _source: brief; reason: Core behavior requested by the client._
+- **R46**: For R2 late-return store credit, after deducting any R5 label fee, add a 10% bonus to the credit amount. The bonus is subject to R6 cap.  
+  _source: brief; reason: Change order adds 10% bonus for late-return store credit._
+- **R47** **(DEFAULT, to confirm)**: For orders delivered November 15 through December 31, the R2 late-return window begins after the 45-day full-refund window, so days 46 through 60 inclusive are late returns. For other orders, R2 applies from day 31 through day 60 inclusive.  
+  _source: default; reason: Change order extends full-refund window to 45 days for holiday orders; late-return window shifts accordingly._
 
 ## delivery_kinds
 ```json
@@ -100,7 +104,7 @@ Software that reads each return/refund request, identifies the order, applies th
  {
   "kind": "ticket.created",
   "payload": "ticket_id, customer, message, order_id?, email?, created_at, channel",
-  "behaviour": "Read the request; identify the order via R9; if order number or matching email is missing, ask the customer and set waiting_on_customer with no other action; otherwise apply R1-R12 per line; make refund, credit, exchange, replacement, or label calls with idempotency keys; request approval in refund-approvals when R10 applies; hand off to a person when R11 or another handoff rule applies; reply citing policy clauses; set status solved when complete."
+  "behaviour": "Read the request; identify the order via R9; if order number or matching email is missing, ask the customer and set waiting_on_customer with no other action; otherwise apply R1-R12 and R46-R47 per line; make refund, credit, exchange, replacement, or label calls with idempotency keys; request approval in refund-approvals when R10 applies; hand off to a person when R11 or another handoff rule applies; reply citing policy clauses; set status solved when complete."
  },
  {
   "kind": "approval.decided",
@@ -113,10 +117,10 @@ Software that reads each return/refund request, identifies the order, applies th
 ## approvals
 ```json
 {
- "limit": 250,
+ "limit": 150,
  "channel": "refund-approvals",
  "boundary": "above",
- "notes": "Any single refund or credit above $250 waits for approval. Exactly $250 does not. Channel name is refund-approvals without the #. Decisions arrive as approval.decided and may duplicate; deduplicate by approval_id."
+ "notes": "Any single refund or credit above $150 waits for approval. Exactly $150 does not. Channel name is refund-approvals without the #. Decisions arrive as approval.decided and may duplicate; deduplicate by approval_id."
 }
 ```
 
@@ -166,8 +170,8 @@ Software that reads each return/refund request, identifies the order, applies th
 ```json
 [
  {
-  "decision": "Day of delivery is day 0; day 30 is inside, day 31 outside.",
-  "reason": "Policy R1 explicitly defines the boundary."
+  "decision": "Day of delivery is day 0; for non-holiday orders day 30 is inside and day 31 outside; for holiday orders day 45 is inside and day 46 outside.",
+  "reason": "Change order updates R1 holiday window."
  },
  {
   "decision": "Approval threshold is per single refund or credit call, not aggregate across a ticket.",
@@ -188,6 +192,22 @@ Software that reads each return/refund request, identifies the order, applies th
  {
   "decision": "R9 missing identification reply wording and waiting_on_customer status are defaulted.",
   "reason": "Ivy said ask and take no other action, but gave no exact wording or status."
+ },
+ {
+  "decision": "Holiday full-refund window is 45 days for orders delivered Nov 15-Dec31; other orders remain 30 days.",
+  "reason": "Change order."
+ },
+ {
+  "decision": "Late-return store credit gets a 10% bonus after label fee, subject to R6 cap.",
+  "reason": "Change order."
+ },
+ {
+  "decision": "Approval limit is $150.",
+  "reason": "Change order."
+ },
+ {
+  "decision": "For holiday orders, late-return window starts day 46.",
+  "reason": "Inferred from extended full-refund window."
  }
 ]
 ```
