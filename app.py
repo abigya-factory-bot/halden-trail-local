@@ -71,14 +71,15 @@ def _ask_id(world, store, tid):
 
 
 def _is_defect(low):
-    for k in ("defect", "broken", "damaged", "faulty", "not working", "stopped working", "malfunction"):
+    for k in ("defect", "broken", "faulty", "not working", "stopped working", "malfunction"):
         if k in low:
             return True
     return False
 
 
 def _is_halden_error(low):
-    for k in ("wrong item", "damaged on arrival", "defect", "broken", "damaged", "faulty"):
+    for k in ("wrong item", "damaged on arrival", "arrived damaged", "defect",
+              "broken", "faulty", "damaged"):
         if k in low:
             return True
     return False
@@ -94,6 +95,7 @@ def _decide_line(line, order, low, now, gift):
         return None
     days = _days(order.get("delivered_on"), now)
     defect = _is_defect(low)
+    halden = _is_halden_error(low)
     if "final_sale" not in line and "final sale" in low:
         return {"handoff": "R24 final-sale flag missing"}
     final_sale = line.get("final_sale", False)
@@ -101,13 +103,21 @@ def _decide_line(line, order, low, now, gift):
         return {"action": "deny", "clause": "R4", "line_id": lid, "amount": 0}
     if defect:
         return {"action": "replacement", "clause": "R3", "line_id": lid,
-                "amount": remaining, "halden": True}
+                "amount": remaining, "halden": True, "sku": line.get("sku")}
     if days <= 30:
+        if "exchange" in low:
+            return {"action": "exchange", "clause": "R34", "line_id": lid,
+                    "amount": remaining, "halden": halden, "sku": line.get("sku")}
         act = "credit" if gift else "refund"
         return {"action": act, "clause": "R8" if gift else "R1",
-                "line_id": lid, "amount": remaining}
+                "line_id": lid, "amount": remaining, "halden": halden,
+                "sku": line.get("sku")}
     if days <= 60:
-        return {"action": "credit", "clause": "R2", "line_id": lid, "amount": remaining}
+        if "exchange" in low:
+            return {"action": "exchange", "clause": "R2", "line_id": lid,
+                    "amount": remaining, "halden": halden, "sku": line.get("sku")}
+        return {"action": "credit", "clause": "R2", "line_id": lid,
+                "amount": remaining, "halden": halden, "sku": line.get("sku")}
     return {"action": "deny", "clause": "R2", "line_id": lid, "amount": 0}
 
 
@@ -177,23 +187,14 @@ def handle_ticket_created(delivery, world, store):
         _status(world, store, tid, "solved")
         return {"status": "handled", "summary": "no returnable lines"}
     any_halden = any(d.get("halden") for d in decisions)
-    for d in decisions:
-        if d["action"] in ("refund", "credit", "replacement") and d["amount"] > 0:
-            line = next((l for l in lines if l.get("line_id") == d["line_id"]), None)
-            if line and line.get("parts") and "missing" in low:
-                d["amount"] = _cents(d["amount"] * 0.85)
-                d["clause"] = d["clause"] + "+R7"
-    if not any_halden:
-        for d in decisions:
-            if d["action"] in ("refund", "credit") and d["amount"] > 0:
-                d["amount"] = max(0, d["amount"] - 800)
-                break
-    first_lid = decisions[0]["line_id"]
-    try:
-        _money(world, store, "payments_label", "return:%s:label:%s" % (tid, order_id),
-               order_id=order_id, line_id=first_lid, free=any_halden)
-    except Exception:
-        pass
+    returnable = [d for d in decisions if d["action"] != "deny"]
+    if returnable:
+        first_lid = returnable[0]["line_id"]
+        try:
+            _money(world, store, "payments_label", "return:%s:label:%s" % (tid, order_id),
+                   order_id=order_id, line_id=first_lid, free=any_halden)
+        except Exception:
+            pass
     replies = []
     pending = []
     for d in decisions:
@@ -233,6 +234,10 @@ def handle_ticket_created(delivery, world, store):
                 _money(world, store, "payments_credit", key,
                        order_id=order_id, line_id=lid, amount=amt, customer=cust, reason=d["clause"])
                 replies.append("Line %s: store credit of $%.2f. %s." % (lid, amt / 100.0, d["clause"]))
+            elif act == "exchange":
+                _money(world, store, "payments_exchange", key,
+                       order_id=order_id, line_id=lid, sku=d.get("sku"))
+                replies.append("Line %s: exchange. %s." % (lid, d["clause"]))
             elif act == "replacement":
                 try:
                     _money(world, store, "payments_replacement", key,
@@ -303,7 +308,7 @@ def handle_schedule(delivery, world, store):
             if isinstance(r, dict) and r.get("decision"):
                 handle_approval_decided({
                     "kind": "approval.decided",
-                    "payload": {"approval_id": aid, "decision": r["decision"],
+                    "payload": {"approval_id": aid,"decision": r["decision"],
                                 "ticket_id": r.get("ticket_id")},
                     "virtual_now": delivery.get("virtual_now"),
                     "request_id": delivery.get("request_id")}, world, store)
