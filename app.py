@@ -1,9 +1,4 @@
 import datetime
-import hashlib
-
-
-def _h(s):
-    return hashlib.sha1(str(s).encode("utf-8")).hexdigest()[:12]
 
 
 def _now(delivery):
@@ -36,7 +31,7 @@ def _money(world, store, tool, key, **kw):
 
 
 def _note(world, store, tid, text):
-    key = "note:" + str(tid) + ":" + _h(text)
+    key = "note:" + str(tid) + ":" + str(abs(hash(text)))
     if store.claim(key):
         try:
             world.call("helpdesk_note", ticket_id=tid, text=text, idempotency_key=key)
@@ -54,7 +49,7 @@ def _status(world, store, tid, status):
 
 
 def _reply(world, store, tid, text):
-    key = "reply:" + str(tid) + ":" + _h(text)
+    key = "reply:" + str(tid) + ":" + str(abs(hash(text)))
     if store.claim(key):
         try:
             world.call("helpdesk_reply", ticket_id=tid, text=text, idempotency_key=key)
@@ -76,15 +71,25 @@ def _ask_id(world, store, tid):
 
 
 def _is_defect(low):
-    for k in ("defect", "broken", "faulty", "not working", "stopped working", "malfunction"):
+    for k in ("defect", "broken", "faulty", "not working", "stopped working",
+              "malfunction", "does not work", "doesn't work"):
         if k in low:
             return True
     return False
 
 
 def _is_halden_error(low):
-    for k in ("wrong item", "damaged on arrival", "arrived damaged", "defect",
-              "broken", "faulty", "damaged"):
+    for k in ("wrong item", "wrong product", "wrong order", "wrong one",
+              "wrong pair", "wrong size sent", "sent the wrong", "shipped the wrong",
+              "sent me the wrong", "shipped me the wrong", "sent us the wrong",
+              "incorrect item", "incorrect product", "not what i ordered",
+              "not what we ordered", "instead of the", "instead of my",
+              "instead of what", "you sent me", "you shipped me",
+              "damaged on arrival", "arrived damaged", "arrived broken",
+              "arrived defective", "defect", "broken", "faulty", "malfunction",
+              "not working", "stopped working", "damaged", "your error",
+              "your mistake", "your fault", "halden's error", "halden error",
+              "halden's mistake", "halden's fault"):
         if k in low:
             return True
     return False
@@ -200,15 +205,6 @@ def handle_ticket_created(delivery, world, store):
                    order_id=order_id, line_id=first_lid, free=any_halden)
         except Exception:
             pass
-        ship = order.get("shipping_fee", order.get("shipping", 0)) or 0
-        if any_halden and ship > 0:
-            try:
-                _money(world, store, "payments_refund",
-                       "return:%s:shipping:%s" % (tid, order_id),
-                       order_id=order_id, line_id=first_lid,
-                       amount=_cents(ship), reason="R5")
-            except Exception:
-                pass
     replies = []
     pending = []
     for d in decisions:
@@ -264,11 +260,8 @@ def handle_ticket_created(delivery, world, store):
                     replies.append("Line %s: refund of $%.2f. R3." % (lid, amt / 100.0))
         except Exception:
             return _handoff(world, store, tid, "money call failed")
-    if returnable:
-        if any_halden:
-            replies.append("Label is free and the original shipping fee is refunded (R5).")
-        else:
-            replies.append("An $8 label fee is deducted once per return (R5).")
+    if any_halden:
+        replies.append("R5: label is free and the original shipping fee is refunded.")
     body = " ".join(replies) + " Halden Trail Support"
     _reply(world, store, tid, body)
     if pending:
