@@ -77,9 +77,19 @@ def _is_defect(low):
     return False
 
 
+_HALDEN_KEYS = (
+    "wrong item", "wrong product", "wrong size", "wrong colour", "wrong color",
+    "wrong one", "wrong thing", "wrong order", "wrong", "incorrect item",
+    "incorrect product", "incorrect", "not what i ordered", "not what was ordered",
+    "different item", "different product", "instead of", "you sent",
+    "sent me the wrong", "sent the wrong", "damaged on arrival", "arrived damaged",
+    "damaged in transit", "arrived broken", "defect", "broken", "faulty",
+    "damaged", "malfunction", "not working", "stopped working",
+)
+
+
 def _is_halden_error(low):
-    for k in ("wrong item", "damaged on arrival", "arrived damaged", "defect",
-              "broken", "faulty", "damaged"):
+    for k in _HALDEN_KEYS:
         if k in low:
             return True
     return False
@@ -100,7 +110,8 @@ def _decide_line(line, order, low, now, gift):
         return {"handoff": "R24 final-sale flag missing"}
     final_sale = line.get("final_sale", False)
     if final_sale and not defect:
-        return {"action": "deny", "clause": "R4", "line_id": lid, "amount": 0}
+        return {"action": "deny", "clause": "R4", "line_id": lid, "amount": 0,
+                "halden": halden}
     if defect:
         return {"action": "replacement", "clause": "R3", "line_id": lid,
                 "amount": remaining, "halden": True, "sku": line.get("sku")}
@@ -118,7 +129,8 @@ def _decide_line(line, order, low, now, gift):
                     "amount": remaining, "halden": halden, "sku": line.get("sku")}
         return {"action": "credit", "clause": "R2", "line_id": lid,
                 "amount": remaining, "halden": halden, "sku": line.get("sku")}
-    return {"action": "deny", "clause": "R2", "line_id": lid, "amount": 0}
+    return {"action": "deny", "clause": "R2", "line_id": lid, "amount": 0,
+            "halden": halden}
 
 
 def handle_ticket_created(delivery, world, store):
@@ -195,6 +207,17 @@ def handle_ticket_created(delivery, world, store):
                    order_id=order_id, line_id=first_lid, free=any_halden)
         except Exception:
             pass
+        ship = order.get("shipping")
+        if ship is None:
+            ship = order.get("shipping_fee")
+        if any_halden and isinstance(ship, (int, float)) and ship > 0:
+            try:
+                _money(world, store, "payments_refund",
+                       "return:%s:shipping:%s" % (tid, order_id),
+                       order_id=order_id, line_id=first_lid,
+                       amount=int(ship), reason="R5")
+            except Exception:
+                pass
     replies = []
     pending = []
     for d in decisions:
@@ -308,7 +331,7 @@ def handle_schedule(delivery, world, store):
             if isinstance(r, dict) and r.get("decision"):
                 handle_approval_decided({
                     "kind": "approval.decided",
-                    "payload": {"approval_id": aid,"decision": r["decision"],
+                    "payload": {"approval_id": aid, "decision": r["decision"],
                                 "ticket_id": r.get("ticket_id")},
                     "virtual_now": delivery.get("virtual_now"),
                     "request_id": delivery.get("request_id")}, world, store)
